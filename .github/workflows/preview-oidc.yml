@@ -1,0 +1,131 @@
+name: preview-oidc
+
+# Hits this PR's Vercel preview deployment and checks that /api/token honors the
+# preview-DB workflow rule for this file (contents:read metadata:read only).
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+
+concurrency:
+  group: preview-oidc-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  id-token: write
+  deployments: read
+
+env:
+  APP_ID: "6286622"
+  # Preview deployments share APP_BASE_URL; OIDC aud must match that, not the PR host.
+  AUDIENCE: https://github-app-store-preview.vercel.app
+  EXPECTED_SCOPE: "contents:read metadata:read"
+
+jobs:
+  oidc-against-preview:
+    if: github.event.pull_request.draft != true
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Wait for Vercel preview URL
+        id: preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha="${{ github.event.pull_request.head.sha || github.sha }}"
+          echo "Waiting for Vercel deployment of $sha"
+          url=""
+          for i in $(seq 1 60); do
+            # Prefer an explicit preview environment URL for this commit.
+            url=$(gh api "repos/${{ github.repository }}/deployments?sha=$sha&per_page=20" \
+              --jq '[.[] | select(.environment | test("Preview|preview|vercel"; "i"))] | .[0].id' 2>/dev/null || true)
+            if [ -n "${url:-}" ] && [ "$url" != "null" ]; then
+              dep_id="$url"
+              state=$(gh api "repos/${{ github.repository }}/deployments/$dep_id/statuses" \
+                --jq '.[0] | "\(.state) \(.environment_url // .target_url // "")"' 2>/dev/null || echo "pending ")
+              echo "deployment $dep_id: $state"
+              status=${state%% *}
+              env_url=${state#* }
+              if [ "$status" = "success" ] && [ -n "$env_url" ] && [ "$env_url" != "null" ]; then
+                url="$env_url"
+                break
+              fi
+              if [ "$status" = "failure" ] || [ "$status" = "error" ]; then
+                echo "::error::Vercel deployment failed"
+                exit 1
+              fi
+            fi
+            sleep 10
+          done
+          if [ -z "${url:-}" ] || [ "$url" = "null" ]; then
+            echo "::error::Timed out waiting for Vercel preview URL"
+            exit 1
+          fi
+          url="${url%/}"
+          echo "preview_url=$url" >> "$GITHUB_OUTPUT"
+          echo "Using $url"
+
+      - name: Exchange OIDC and assert scope matches the preview-DB rule
+        id: app
+        env:
+          VERCEL_AUTOMATION_BYPASS_SECRET: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
+          PREVIEW_URL: ${{ steps.preview.outputs.preview_url }}
+        run: |
+          set -euo pipefail
+          token_endpoint="$PREVIEW_URL/api/token"
+          subject_token=$(curl -fsS -G "$ACTIONS_ID_TOKEN_REQUEST_URL" \
+            --data-urlencode "audience=$AUDIENCE" \
+            -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" | jq -r '.value')
+          echo "::add-mask::$subject_token"
+
+          response=$(curl -sS -X POST "$token_endpoint" \
+            -H "x-vercel-protection-bypass: $VERCEL_AUTOMATION_BYPASS_SECRET" \
+            --data-urlencode 'grant_type=urn:ietf:params:oauth:grant-type:token-exchange' \
+            --data-urlencode "subject_token=$subject_token" \
+            --data-urlencode 'subject_token_type=urn:ietf:params:oauth:token-type:id_token' \
+            --data-urlencode "audience=$AUDIENCE" \
+            --data-urlencode "app_id=$APP_ID")
+          echo "$response" | jq '{error, error_description, token_type, expires_in, scope, issued_token_type}'
+
+          scope=$(echo "$response" | jq -r '.scope // empty')
+          access_token=$(echo "$response" | jq -r '.access_token // empty')
+          if [ -z "$access_token" ]; then
+            echo "::error::token exchange failed against $token_endpoint"
+            exit 1
+          fi
+          echo "::add-mask::$access_token"
+
+          if [ "$scope" != "$EXPECTED_SCOPE" ]; then
+            echo "::error::scope mismatch: got '$scope', expected '$EXPECTED_SCOPE'"
+            exit 1
+          fi
+          echo "scope matches rule: $scope"
+          echo "access-token=$access_token" >> "$GITHUB_OUTPUT"
+
+      - name: Allowed — read repository contents
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.access-token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/contents/README.md" --jq .name
+
+      - name: Denied — creating an issue must fail
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.access-token }}
+        run: |
+          set -euo pipefail
+          set +e
+          out=$(gh api "repos/$GITHUB_REPOSITORY/issues" \
+            -f title="preview-oidc should not create this" \
+            -f body="Rule has no issues permission." 2>&1)
+          code=$?
+          set -e
+          echo "$out"
+          if [ $code -eq 0 ]; then
+            echo "::error::issue create unexpectedly succeeded"
+            exit 1
+          fi
+          echo "issue create correctly denied"
