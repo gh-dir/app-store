@@ -583,7 +583,7 @@ export async function getInstallationAccessToken(
   const repositories = grant.repositories === '*' ? undefined : [...grant.repositories].sort()
   const cacheKeyBase = [
     app.appId,
-    requestedInstallationId ?? app.installationId ?? app.installationOwner ?? callerRepository,
+    requestedInstallationId ?? app.installationId ?? app.installationOwner ?? ownerOf(callerRepository),
     repositories?.join(',') ?? '*',
     permissionsKey(grant.permissions),
   ].join(':')
