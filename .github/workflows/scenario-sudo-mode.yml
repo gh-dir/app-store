@@ -1,0 +1,69 @@
+name: scenario-sudo_mode
+on:
+  workflow_call:
+    inputs:
+      app-id:
+        type: string
+        required: false
+        default: "6286622"
+      token-endpoint:
+        type: string
+        required: false
+        default: "https://github-app-store-preview.vercel.app/api/token"
+      audience:
+        type: string
+        required: false
+        default: "https://github-app-store-preview.vercel.app"
+    secrets:
+      VERCEL_AUTOMATION_BYPASS_SECRET:
+        required: false
+  workflow_dispatch:
+    inputs:
+      token-endpoint:
+        type: string
+        required: false
+        default: "https://github-app-store-preview.vercel.app/api/token"
+      audience:
+        type: string
+        required: false
+        default: "https://github-app-store-preview.vercel.app"
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  APP_ID: "6286622"
+  TOKEN_ENDPOINT: https://github-app-store-preview.vercel.app/api/token
+  AUDIENCE: https://github-app-store-preview.vercel.app
+
+jobs:
+  sudo_mode:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Sudo / all_permissions exchange
+        id: scenario
+        uses: ./.github/actions/oidc-scenario
+        with:
+          scenario-id: sudo_mode
+          scenario-name: Sudo / all_permissions exchange
+          app-id: ${{ inputs.app-id || env.APP_ID }}
+          token-endpoint: ${{ inputs.token-endpoint || env.TOKEN_ENDPOINT }}
+          audience: ${{ inputs.audience || env.AUDIENCE }}
+          vercel-bypass-secret: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
+          expect-exchange: success
+
+
+          request-permissions: all
+          allow-action: create_issue,read_other_repo
+          deny-action: none
+          target-repo: gh-app-tests/private-repo
+          other-repo: gh-app-tests/restricted-repo
+      - name: Upload scenario result
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: scenario-sudo_mode
+          path: test-results/scenarios/sudo_mode.json
+          if-no-files-found: warn

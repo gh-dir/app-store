@@ -1,0 +1,69 @@
+name: scenario-cross_repo_allow
+on:
+  workflow_call:
+    inputs:
+      app-id:
+        type: string
+        required: false
+        default: "6286622"
+      token-endpoint:
+        type: string
+        required: false
+        default: "https://github-app-store-preview.vercel.app/api/token"
+      audience:
+        type: string
+        required: false
+        default: "https://github-app-store-preview.vercel.app"
+    secrets:
+      VERCEL_AUTOMATION_BYPASS_SECRET:
+        required: false
+  workflow_dispatch:
+    inputs:
+      token-endpoint:
+        type: string
+        required: false
+        default: "https://github-app-store-preview.vercel.app/api/token"
+      audience:
+        type: string
+        required: false
+        default: "https://github-app-store-preview.vercel.app"
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  APP_ID: "6286622"
+  TOKEN_ENDPOINT: https://github-app-store-preview.vercel.app/api/token
+  AUDIENCE: https://github-app-store-preview.vercel.app
+
+jobs:
+  cross_repo_allow:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Token allowed on private-repo and restricted-repo
+        id: scenario
+        uses: ./.github/actions/oidc-scenario
+        with:
+          scenario-id: cross_repo_allow
+          scenario-name: Token allowed on private-repo and restricted-repo
+          app-id: ${{ inputs.app-id || env.APP_ID }}
+          token-endpoint: ${{ inputs.token-endpoint || env.TOKEN_ENDPOINT }}
+          audience: ${{ inputs.audience || env.AUDIENCE }}
+          vercel-bypass-secret: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
+          expect-exchange: success
+          expect-scope: "contents:read metadata:read"
+
+
+          allow-action: read_contents,read_other_repo
+          deny-action: none
+          target-repo: gh-app-tests/private-repo
+          other-repo: gh-app-tests/restricted-repo
+      - name: Upload scenario result
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: scenario-cross_repo_allow
+          path: test-results/scenarios/cross_repo_allow.json
+          if-no-files-found: warn

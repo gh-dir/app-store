@@ -1,0 +1,85 @@
+name: oidc-scenario
+description: Run one OIDC exchange scenario against gh-app-tests fixtures; write JSON for the suite reporter
+inputs:
+  scenario-id:
+    required: true
+  scenario-name:
+    required: true
+  app-id:
+    required: true
+  token-endpoint:
+    required: true
+  audience:
+    required: true
+  vercel-bypass-secret:
+    required: false
+    default: ''
+  expect-exchange:
+    description: success | failure
+    required: true
+  expect-error:
+    description: OAuth error code when expect-exchange=failure
+    required: false
+    default: ''
+  expect-scope:
+    required: false
+    default: ''
+  request-permissions:
+    description: Optional permissions= query (e.g. all)
+    required: false
+    default: ''
+  allow-action:
+    description: none | create_issue | cleanup_open_issues | read_metadata | read_contents | read_other_repo | read_public_contents
+    required: false
+    default: none
+  deny-action:
+    description: none | create_issue | read_contents | read_other_repo | read_public_contents
+    required: false
+    default: none
+  target-repo:
+    description: Fixture repo for allow actions (default private-repo)
+    required: false
+    default: gh-app-tests/private-repo
+  other-repo:
+    description: owner/repo for read_other_repo checks
+    required: false
+    default: gh-app-tests/restricted-repo
+  public-repo:
+    description: owner/repo for public contents checks
+    required: false
+    default: gh-app-tests/public-repo
+  installation-id:
+    description: GitHub App installation on the fixture org (gh-app-tests)
+    required: false
+    default: "194564392"
+outputs:
+  status:
+    description: passed or failed
+    value: ${{ steps.run.outputs.status }}
+  result-path:
+    description: Path to scenario JSON
+    value: ${{ steps.run.outputs.result_path }}
+runs:
+  using: composite
+  steps:
+    - name: Run scenario
+      id: run
+      shell: bash
+      env:
+        SCENARIO_ID: ${{ inputs.scenario-id }}
+        SCENARIO_NAME: ${{ inputs.scenario-name }}
+        APP_ID: ${{ inputs.app-id }}
+        TOKEN_ENDPOINT: ${{ inputs.token-endpoint }}
+        AUDIENCE: ${{ inputs.audience }}
+        VERCEL_AUTOMATION_BYPASS_SECRET: ${{ inputs.vercel-bypass-secret }}
+        EXPECT_EXCHANGE: ${{ inputs.expect-exchange }}
+        EXPECT_ERROR: ${{ inputs.expect-error }}
+        EXPECT_SCOPE: ${{ inputs.expect-scope }}
+        REQUEST_PERMISSIONS: ${{ inputs.request-permissions }}
+        ALLOW_ACTION: ${{ inputs.allow-action }}
+        DENY_ACTION: ${{ inputs.deny-action }}
+        TARGET_REPO: ${{ inputs.target-repo }}
+        OTHER_REPO: ${{ inputs.other-repo }}
+        PUBLIC_REPO: ${{ inputs.public-repo }}
+        INSTALLATION_ID: ${{ inputs.installation-id }}
+      run: bash "${{ github.action_path }}/run.sh"

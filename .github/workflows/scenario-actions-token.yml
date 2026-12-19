@@ -1,0 +1,157 @@
+name: scenario-actions_token
+on:
+  workflow_call:
+    inputs:
+      token-endpoint:
+        type: string
+        required: false
+        default: "https://github-app-store-preview.vercel.app/api/token"
+      audience:
+        type: string
+        required: false
+        default: "https://github-app-store-preview.vercel.app"
+      target:
+        description: preview | production | pr-deploy | custom — contents probe skipped on production
+        type: string
+        required: false
+        default: preview
+    secrets:
+      VERCEL_AUTOMATION_BYPASS_SECRET:
+        required: false
+  workflow_dispatch:
+    inputs:
+      token-endpoint:
+        type: string
+        required: false
+        default: "https://github-app-store-preview.vercel.app/api/token"
+      audience:
+        type: string
+        required: false
+        default: "https://github-app-store-preview.vercel.app"
+      target:
+        type: choice
+        options: [preview, production]
+        default: preview
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  META_APP_ID: "6220512"
+  CONTENTS_APP_ID: "6286622"
+  PRIVATE_REPO: gh-app-tests/private-repo
+  TOKEN_ENDPOINT: https://github-app-store-preview.vercel.app/api/token
+  AUDIENCE: https://github-app-store-preview.vercel.app
+
+jobs:
+  actions_token:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Metadata exchange (actions/token)
+        id: meta
+        uses: ./actions/token
+        with:
+          app-id: ${{ env.META_APP_ID }}
+          token-endpoint: ${{ inputs.token-endpoint || env.TOKEN_ENDPOINT }}
+          audience: ${{ inputs.audience || env.AUDIENCE }}
+          protection-bypass: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
+
+      - name: Metadata allow + private contents denied
+        id: meta_assert
+        env:
+          GH_TOKEN: ${{ steps.meta.outputs.access-token }}
+          SCOPE: ${{ steps.meta.outputs.scope }}
+          REPO: ${{ github.repository }}
+          PRIVATE_REPO: ${{ env.PRIVATE_REPO }}
+        run: |
+          set -euo pipefail
+          [ "$SCOPE" = "metadata:read" ]
+          gh api "repos/$REPO" --jq .full_name
+          set +e
+          out=$(gh api "repos/$PRIVATE_REPO/contents/README.md" --jq .name 2>&1)
+          code=$?
+          set -e
+          [ $code -ne 0 ] || { echo "unexpected private contents access: $out"; exit 1; }
+          echo "correctly denied private contents"
+
+      # gh-token-tests (6286622) exists in preview DB only — skip on production.
+      - name: Contents exchange (fixture private-repo)
+        id: contents
+        if: ${{ (inputs.target || 'preview') != 'production' }}
+        uses: ./actions/token
+        with:
+          app-id: ${{ env.CONTENTS_APP_ID }}
+          installation-id: "194564392"
+          token-endpoint: ${{ inputs.token-endpoint || env.TOKEN_ENDPOINT }}
+          audience: ${{ inputs.audience || env.AUDIENCE }}
+          protection-bypass: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
+
+      - name: Private contents allow
+        id: contents_assert
+        if: ${{ (inputs.target || 'preview') != 'production' }}
+        env:
+          GH_TOKEN: ${{ steps.contents.outputs.access-token }}
+          SCOPE: ${{ steps.contents.outputs.scope }}
+          PRIVATE_REPO: ${{ env.PRIVATE_REPO }}
+        run: |
+          set -euo pipefail
+          echo "$SCOPE" | grep -q 'contents:read'
+          gh api "repos/$PRIVATE_REPO/contents/README.md" --jq .name
+
+      - name: Write scenario JSON
+        if: always()
+        env:
+          META_OK: ${{ steps.meta.outcome }}
+          META_ASSERT_OK: ${{ steps.meta_assert.outcome }}
+          CONTENTS_OK: ${{ steps.contents.outcome }}
+          CONTENTS_ASSERT_OK: ${{ steps.contents_assert.outcome }}
+          TARGET: ${{ inputs.target || 'preview' }}
+          ENDPOINT: ${{ inputs.token-endpoint || env.TOKEN_ENDPOINT }}
+        run: |
+          set -euo pipefail
+          mkdir -p test-results/scenarios
+          assertions='[]'
+          add() {
+            assertions=$(jq -c --arg id "$1" --arg status "$2" --arg message "$3" \
+              '. + [{id:$id, status:$status, message:$message}]' <<<"$assertions")
+          }
+          outcome_status() {
+            case "$1" in
+              success) echo passed ;;
+              skipped) echo skipped ;;
+              *) echo failed ;;
+            esac
+          }
+          add meta_exchange "$(outcome_status "$META_OK")" "actions/token metadata exchange"
+          add meta_assert "$(outcome_status "$META_ASSERT_OK")" "metadata allow + private contents deny"
+          add contents_exchange "$(outcome_status "${CONTENTS_OK:-skipped}")" "actions/token contents exchange"
+          add contents_assert "$(outcome_status "${CONTENTS_ASSERT_OK:-skipped}")" "private contents allow"
+          if echo "$assertions" | jq -e 'any(.[]; .status=="failed")' >/dev/null; then
+            status=failed
+          else
+            status=passed
+          fi
+          jq -n \
+            --arg id actions_token \
+            --arg name 'Composite actions/token smoke' \
+            --arg status "$status" \
+            --argjson assertions "$assertions" \
+            --arg endpoint "$ENDPOINT" \
+            --arg target "$TARGET" \
+            '{
+              id:$id, name:$name, status:$status, duration_ms:0, assertions:$assertions,
+              labels:{feature:"actions-token", layer:"e2e", suite:"oidc-exchange"},
+              endpoint:$endpoint, target:$target
+            }' > test-results/scenarios/actions_token.json
+          [ "$status" = passed ]
+
+      - name: Upload scenario result
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: scenario-actions_token
+          path: test-results/scenarios/actions_token.json
+          if-no-files-found: warn

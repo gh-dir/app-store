@@ -1,0 +1,61 @@
+{
+  "schema_version": 1,
+  "suite": "oidc-exchange",
+  "app_id": "6286622",
+  "fixtures": {
+    "private_repo": "gh-app-tests/private-repo",
+    "restricted_repo": "gh-app-tests/restricted-repo",
+    "public_repo": "gh-app-tests/public-repo"
+  },
+  "endpoint": "https://github-app-store-preview.vercel.app/api/token",
+  "scenarios": [
+    {
+      "id": "happy_path",
+      "workflow": ".github/workflows/scenario-happy-path.yml",
+      "rule": "write contents+issues on private-repo"
+    },
+    {
+      "id": "restrict_permissions",
+      "workflow": ".github/workflows/scenario-restrict-permissions.yml",
+      "rule": "metadata:read only"
+    },
+    {
+      "id": "restrict_repo",
+      "workflow": ".github/workflows/scenario-restrict-repo.yml",
+      "rule": "repositories=[private-repo]",
+      "other_repo": "gh-app-tests/restricted-repo"
+    },
+    {
+      "id": "sudo_mode",
+      "workflow": ".github/workflows/scenario-sudo-mode.yml",
+      "rule": "all_permissions=true",
+      "other_repo": "gh-app-tests/restricted-repo"
+    },
+    {
+      "id": "deny_unmatched",
+      "workflow": ".github/workflows/scenario-deny-unmatched.yml",
+      "rule": "none"
+    },
+    {
+      "id": "cross_repo_allow",
+      "workflow": ".github/workflows/scenario-cross-repo-allow.yml",
+      "rule": "repositories=[private-repo,restricted-repo]",
+      "other_repo": "gh-app-tests/restricted-repo"
+    },
+    {
+      "id": "cleanup_issues",
+      "workflow": ".github/workflows/scenario-cleanup-issues.yml",
+      "rule": "write contents+issues (same as happy_path)"
+    },
+    {
+      "id": "actions_token",
+      "workflow": ".github/workflows/scenario-actions-token.yml",
+      "rule": "composite actions/token (6220512 metadata + 6286622 contents)"
+    },
+    {
+      "id": "actions_cli",
+      "workflow": ".github/workflows/scenario-actions-cli.yml",
+      "rule": "composite actions/cli (6220512 metadata)"
+    }
+  ]
+}

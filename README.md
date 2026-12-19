@@ -275,6 +275,30 @@ console.log(`Created ${issue.html_url}`)
 - **Calling GitHub:** the service only issues tokens. Requests go straight from the workflow to `https://api.github.com` with the issued token; nothing is forwarded through this service.
 - **Debugging:** every token endpoint response includes an `x-trace-id` header. Include it when reporting a failed exchange.
 
+
+## CI smoke URLs
+
+OIDC **scenarios run in this repo** (`Sanity` / `sanity-tests` + `scenario-*`). `gh-app-tests` only provides fixture repos:
+
+| Fixture | Role |
+| --- | --- |
+| `gh-app-tests/private-repo` | private contents / issues allow |
+| `gh-app-tests/restricted-repo` | cross-repo deny / allow |
+| `gh-app-tests/public-repo` | public contrast |
+
+`Sanity` (`sanity-tests.yml`) is a **Vercel Deployment Check** (GitHub status context `Sanity` on the app-store project). It does **not** run on fork PRs. On same-repo PRs it uses `pull_request` and waits for the Preview deployment URL. After this workflow is on `main`, Vercel also triggers it via `repository_dispatch` (`vercel.deployment.ready` / `success`). Only a trusted run whose summary succeeded may write the `Sanity` commit status. Vercel fork protection should keep fork PRs from deploying. Scenario jobs publish `report.json` / JUnit; actions scenarios exercise `./actions/token` + `./actions/cli`.
+
+## Release
+
+
+GitHub Actions → **release** (workflow dispatch) on `main`:
+
+1. **preview Sanity** — runs in-repo `sanity-tests` against `github-app-store-preview.vercel.app`
+2. **tag + GitHub Release** — creates `vX.Y.Z` and moving major tag (`v1`, …) for pinning `uses: din-vin/github-token/actions/…@vX.Y.Z`
+3. **post-prod oidc smoke** — exchanges against production `https://github-app-manager.vercel.app` (app `6220512`, `metadata:read`) and asserts allow/deny
+
+Preview deploys need `VERCEL_AUTOMATION_BYPASS_SECRET` for protected Preview URLs.
+
 ## Development
 
 ```bash

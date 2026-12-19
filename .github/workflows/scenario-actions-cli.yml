@@ -1,0 +1,95 @@
+name: scenario-actions_cli
+on:
+  workflow_call:
+    inputs:
+      token-endpoint:
+        type: string
+        required: false
+        default: "https://github-app-store-preview.vercel.app/api/token"
+      audience:
+        type: string
+        required: false
+        default: "https://github-app-store-preview.vercel.app"
+      target:
+        type: string
+        required: false
+        default: preview
+    secrets:
+      VERCEL_AUTOMATION_BYPASS_SECRET:
+        required: false
+  workflow_dispatch:
+    inputs:
+      token-endpoint:
+        type: string
+        required: false
+        default: "https://github-app-store-preview.vercel.app/api/token"
+      audience:
+        type: string
+        required: false
+        default: "https://github-app-store-preview.vercel.app"
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  META_APP_ID: "6220512"
+  TOKEN_ENDPOINT: https://github-app-store-preview.vercel.app/api/token
+  AUDIENCE: https://github-app-store-preview.vercel.app
+
+jobs:
+  actions_cli:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: CLI action metadata
+        id: cli
+        uses: ./actions/cli
+        with:
+          app-id: ${{ env.META_APP_ID }}
+          token-endpoint: ${{ inputs.token-endpoint || env.TOKEN_ENDPOINT }}
+          audience: ${{ inputs.audience || env.AUDIENCE }}
+          protection-bypass: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
+          run: |
+            set -euo pipefail
+            gh api "repos/$GITHUB_REPOSITORY" --jq .full_name
+
+      - name: Write scenario JSON
+        if: always()
+        env:
+          CLI_OK: ${{ steps.cli.outcome }}
+          ENDPOINT: ${{ inputs.token-endpoint || env.TOKEN_ENDPOINT }}
+          TARGET: ${{ inputs.target || 'preview' }}
+        run: |
+          set -euo pipefail
+          mkdir -p test-results/scenarios
+          if [ "$CLI_OK" = success ]; then
+            status=passed
+            astatus=passed
+          else
+            status=failed
+            astatus=failed
+          fi
+          jq -n \
+            --arg id actions_cli \
+            --arg name 'Composite actions/cli smoke' \
+            --arg status "$status" \
+            --arg astatus "$astatus" \
+            --arg endpoint "$ENDPOINT" \
+            --arg target "$TARGET" \
+            '{
+              id:$id, name:$name, status:$status, duration_ms:0,
+              assertions:[{id:"cli_metadata", status:$astatus, message:"actions/cli metadata run"}],
+              labels:{feature:"actions-cli", layer:"e2e", suite:"oidc-exchange"},
+              endpoint:$endpoint, target:$target
+            }' > test-results/scenarios/actions_cli.json
+          [ "$status" = passed ]
+
+      - name: Upload scenario result
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: scenario-actions_cli
+          path: test-results/scenarios/actions_cli.json
+          if-no-files-found: warn

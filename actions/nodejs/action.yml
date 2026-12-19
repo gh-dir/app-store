@@ -33,6 +33,10 @@ inputs:
     description: '`all` is accepted only when the matching workflow rule already grants every permission the installation has, and is refused otherwise. Omit to use the workflow rule.'
     required: false
     default: ''
+  protection-bypass:
+    description: Optional Vercel protection bypass secret (preview deployments with SSO).
+    required: false
+    default: ''
 
 outputs:
   result:
@@ -53,6 +57,7 @@ runs:
         INPUT_TOKEN_ENDPOINT: ${{ inputs.token-endpoint }}
         INPUT_AUDIENCE: ${{ inputs.audience }}
         INPUT_PERMISSIONS: ${{ inputs.permissions }}
+        INPUT_PROTECTION_BYPASS: ${{ inputs.protection-bypass }}
       run: |
         set -euo pipefail
         [[ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]] || { echo "::error::No OIDC token available. Add 'permissions: id-token: write' to the job."; exit 1; }
@@ -81,8 +86,12 @@ runs:
         [[ -z "$INPUT_INSTALLATION_ID" ]] || args+=(--data-urlencode "installation_id=$INPUT_INSTALLATION_ID")
         [[ "$INPUT_PERMISSIONS" != "all" && "$INPUT_PERMISSIONS" != "*" ]] || args+=(--data-urlencode 'permissions=all')
 
-        status=$(curl -sS -o "$workdir/response.json" -w '%{http_code}' -X POST "$INPUT_TOKEN_ENDPOINT" \
-          -H 'accept: application/json' "${args[@]}")
+        headers=(-H 'accept: application/json')
+        if [ -n "${INPUT_PROTECTION_BYPASS:-}" ]; then
+          headers+=(-H "x-vercel-protection-bypass: $INPUT_PROTECTION_BYPASS")
+        fi
+        status=$(curl -sS -L -o "$workdir/response.json" -w '%{http_code}' -X POST "$INPUT_TOKEN_ENDPOINT" \
+          "${headers[@]}" "${args[@]}")
         if [[ "$status" != "200" ]]; then
           reason=$(jq -r '[.error, .error_description] | map(select(. != null)) | join(": ")' "$workdir/response.json" 2>/dev/null || head -c 300 "$workdir/response.json")
           echo "::error::Token exchange failed (HTTP $status): $reason"

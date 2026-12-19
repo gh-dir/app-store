@@ -1,0 +1,209 @@
+name: release
+
+# Gates a GitHub Release (for pinning composite actions) on the in-repo Sanity
+# suite (sanity-tests) against preview, then runs a post-prod smoke against the
+# production token URL.
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Semver bump when version is empty
+        type: choice
+        options: [patch, minor, major]
+        default: patch
+      version:
+        description: Optional explicit version (e.g. 1.2.3). Overrides bump.
+        required: false
+        type: string
+      skip_preview_suite:
+        description: Skip preview Sanity (sanity-tests) gate
+        type: boolean
+        default: false
+      skip_post_prod:
+        description: Skip post-production smoke
+        type: boolean
+        default: false
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  id-token: write
+  actions: read
+
+env:
+  PROD_TOKEN_ENDPOINT: https://github-app-manager.vercel.app/api/token
+  PROD_AUDIENCE: https://github-app-manager.vercel.app
+  PROD_APP_ID: "6220512" # own-gh-logger / gh-logger-local (present in production DB)
+  EXPECTED_SCOPE: "metadata:read"
+
+jobs:
+  preview_sanity:
+    name: preview Sanity
+    if: ${{ inputs.skip_preview_suite != true && inputs.skip_preview_suite != 'true' }}
+    uses: ./.github/workflows/sanity-tests.yml
+    with:
+      target: preview
+    secrets: inherit
+
+  release:
+    name: tag and GitHub Release
+    needs: [preview_sanity]
+    if: always() && (needs.preview_sanity.result == 'success' || needs.preview_sanity.result == 'skipped')
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Compute next version
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_BUMP: ${{ inputs.bump || 'patch' }}
+        run: |
+          set -euo pipefail
+          explicit="${INPUT_VERSION:-}"
+          bump="${INPUT_BUMP:-patch}"
+          latest=$(git tag -l 'v*.*.*' --sort=-v:refname | head -1 || true)
+          if [ -n "$explicit" ]; then
+            ver="${explicit#v}"
+            if ! [[ "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::version must be SemVer X.Y.Z (optional v prefix); got: $explicit"
+              exit 1
+            fi
+          elif [ -z "${latest:-}" ]; then
+            ver="0.1.0"
+          else
+            ver="${latest#v}"
+            IFS=. read -r major minor patch <<<"$ver"
+            case "$bump" in
+              major) major=$((major+1)); minor=0; patch=0 ;;
+              minor) minor=$((minor+1)); patch=0 ;;
+              patch) patch=$((patch+1)) ;;
+              *) echo "::error::unknown bump $bump"; exit 1 ;;
+            esac
+            ver="${major}.${minor}.${patch}"
+          fi
+          tag="v${ver}"
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "Next tag: $tag (previous: ${latest:-none})"
+
+      - name: Create tag and release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+          VER: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::internal version is not SemVer: $VER"
+            exit 1
+          fi
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::internal tag is not vX.Y.Z: $TAG"
+            exit 1
+          fi
+          git tag -a "$TAG" -m "Release $TAG"
+          git push origin "$TAG"
+          # Move / create major tag (v1, v0, ...) for action consumers
+          major="v${VER%%.*}"
+          git tag -f "$major" "$TAG"
+          git push -f origin "$major"
+          gh release create "$TAG" \
+            --title "$TAG" \
+            --generate-notes \
+            --verify-tag
+          {
+            echo "### Release $TAG"
+            echo ""
+            echo "Pin composite actions with:"
+            echo '```'
+            echo "uses: din-vin/github-token/actions/token@$TAG"
+            echo "uses: din-vin/github-token/actions/token@$major"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  post_prod_smoke:
+    name: post-prod oidc smoke
+    needs: [release]
+    if: ${{ always() && needs.release.result == 'success' && inputs.skip_post_prod != true && inputs.skip_post_prod != 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Exchange OIDC against production
+        id: exchange
+        run: |
+          set -euo pipefail
+          subject_token=$(curl -fsS -G "$ACTIONS_ID_TOKEN_REQUEST_URL" \
+            --data-urlencode "audience=$PROD_AUDIENCE" \
+            -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" | jq -r '.value')
+          echo "::add-mask::$subject_token"
+          echo "$subject_token" | cut -d. -f2 | tr '_-' '/+' | awk '{while(length($0)%4){$0=$0"="} print}' | base64 -d 2>/dev/null \
+            | jq '{repository,repository_id,job_workflow_ref,aud}' || true
+
+          response=$(curl -sS -X POST "$PROD_TOKEN_ENDPOINT" \
+            --data-urlencode 'grant_type=urn:ietf:params:oauth:grant-type:token-exchange' \
+            --data-urlencode "subject_token=$subject_token" \
+            --data-urlencode 'subject_token_type=urn:ietf:params:oauth:token-type:id_token' \
+            --data-urlencode "audience=$PROD_AUDIENCE" \
+            --data-urlencode "app_id=$PROD_APP_ID")
+          echo "$response" | jq '{error, error_description, token_type, expires_in, scope}'
+          access_token=$(echo "$response" | jq -r '.access_token // empty')
+          scope=$(echo "$response" | jq -r '.scope // empty')
+          if [ -z "$access_token" ]; then
+            echo "::error::production token exchange failed"
+            exit 1
+          fi
+          echo "::add-mask::$access_token"
+          if [ "$scope" != "$EXPECTED_SCOPE" ]; then
+            echo "::error::scope mismatch got='$scope' expected='$EXPECTED_SCOPE'"
+            exit 1
+          fi
+          echo "access-token=$access_token" >> "$GITHUB_OUTPUT"
+          echo "scope=$scope" >> "$GITHUB_OUTPUT"
+
+      - name: Allowed — metadata read
+        env:
+          GH_TOKEN: ${{ steps.exchange.outputs.access-token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$REPO" --jq .full_name
+
+      - name: Denied — contents read
+        env:
+          GH_TOKEN: ${{ steps.exchange.outputs.access-token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          set +e
+          out=$(gh api "repos/$REPO/contents/README.md" 2>&1)
+          code=$?
+          set -e
+          if [ $code -eq 0 ]; then
+            echo "::error::contents read should be denied with metadata-only token"
+            exit 1
+          fi
+          echo "correctly denied contents: $out"
+
+      - name: Summary
+        env:
+          SCOPE: ${{ steps.exchange.outputs.scope }}
+          RELEASE_TAG: ${{ needs.release.outputs.tag }}
+        run: |
+          {
+            echo "### Post-prod smoke"
+            echo "- endpoint: \`$PROD_TOKEN_ENDPOINT\`"
+            echo "- app: \`$PROD_APP_ID\`"
+            echo "- scope: \`$SCOPE\`"
+            echo "- release: \`$RELEASE_TAG\`"
+          } >> "$GITHUB_STEP_SUMMARY"
